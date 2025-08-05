@@ -249,7 +249,7 @@ $splat = @{
     City               = $cityUser
     State              = $stateUser
     PostalCode         = $postalcodeUser
-    AccountPassword    = (ConvertTo-SecureString (Read-Host "Mot de passe du compte" -AsSecureString) -Force)
+    AccountPassword    = "DefaultPassword123@"
     Enabled            = $true
 }
 
@@ -261,6 +261,7 @@ $splat.GetEnumerator() | ForEach-Object { Write-Host "$($_.Key): $($_.Value)" }
 try {
     New-ADUser @splat
     Write-Host "Utilisateur créé avec succès !" -ForegroundColor Green
+    Write-Host "Le mots passe du compte $username à été definis par default sur DefaultPassword123@"
 } catch {
     Write-Host "Une erreur s'est produite : $($_.Exception.Message)" -ForegroundColor Red
 }
@@ -539,4 +540,5 @@ try {
     `x` {$continue = $false}
     default {Write-Host "Choix invalide"-ForegroundColor RED}
     }
+
 }
