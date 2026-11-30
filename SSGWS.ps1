@@ -10,6 +10,46 @@ if (-not (Admin)) {
     exit
 }
 
+# Transforme "domaine.tld" (ou "sous.domaine.tld") en "DC=domaine,DC=tld"
+function Convert-DomainTransform {
+    param (
+        [string]$Domaine
+    )
+    if ([string]::IsNullOrWhiteSpace($Domaine) -or $Domaine -notmatch "^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$") {
+        Write-Host "Format invalide, merci de bien entrer votre domaine entier (exemple : domaine.local)." -ForegroundColor Red
+        return $null
+    }
+    return ($Domaine -split '\.' | ForEach-Object { "DC=$_" }) -join ","
+}
+
+# Crée une GPO puis la lie à l'OU indiquée (ou à la racine du domaine si l'OU est vide)
+function New-GPOEtLien {
+    param (
+        [string]$Nom,
+        [string]$Description,
+        [string]$OU,
+        [string]$Domaine
+    )
+    $domaineDC = Convert-DomainTransform -Domaine $Domaine
+    if (-not $domaineDC) {
+        return $null
+    }
+    $cible = if ($OU) { "OU=$OU,$domaineDC" } else { $domaineDC }
+    try {
+        $gpo = New-GPO -Name $Nom -Comment $Description -Domain $Domaine -ErrorAction Stop
+    } catch {
+        Write-Host "Erreur lors de la création de la GPO : $($_.Exception.Message)" -ForegroundColor Red
+        return $null
+    }
+    try {
+        New-GPLink -Name $Nom -Target $cible -Domain $Domaine -LinkEnabled Yes -ErrorAction Stop | Out-Null
+        Write-Host "GPO '$Nom' liée à '$cible'." -ForegroundColor Green
+    } catch {
+        Write-Host "La GPO a été créée mais n'a pas pu être liée à '$cible' : $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    return $gpo
+}
+
 $continue = $true
 While ($continue)
 {
@@ -46,37 +86,37 @@ While ($continue)
     $interfaceChoose = Read-Host "Choisissez l'interface voulue"
     if (-not ($interfaceChoose -match "^\d+$")) {
         Write-Host "Erreur : l'index de l'interface doit être un nombre entier."-ForegroundColor Yellow
-        return
+        break
     }
 
     $ipStatic = Read-Host "Entrée l'ip Statique voulue"
     if (-not ([System.Net.IPAddress]::TryParse($ipStatic, [ref]$null))) {
         Write-Host "Erreur : Adresse IP invalide."-ForegroundColor Yellow
-        return
+        break
     }
 
     $netMask = Read-Host "Masque (ex : 24 pour /24)"
     if (-not ($netMask -match "^\d+$")) {
         Write-Host "Erreur : Le masque doit être un nombre entier (exemple : 24)." -ForegroundColor Yellow
-        return
+        break
     }
 
     $gateway = Read-Host "Passerelle"
     if (-not ([System.Net.IPAddress]::TryParse($gateway, [ref]$null))) {
         Write-Host "Erreur : Passerelle invalide. Veuillez entrer une adresse valide." -ForegroundColor Yellow
-        return
+        break
     }
 
     $dns1 = Read-Host "DNS 1 en IP"
     if (-not ([System.Net.IPAddress]::TryParse($dns1, [ref]$null))) {
         Write-Host "Erreur : DNS 1 invalide. Veuillez entrer une adresse valide." -ForegroundColor Yellow
-        return
+        break
     }
 
     $dns2 = Read-Host "DNS 2 en IP"
     if (-not ([System.Net.IPAddress]::TryParse($dns2, [ref]$null))) {
         Write-Host "Erreur : DNS 2 invalide. Veuillez entrer une adresse valide." -ForegroundColor Yellow
-        return
+        break
     }
 
 
@@ -155,23 +195,19 @@ While ($continue)
     Write-Host "Avant tout merci de vous assuré que votre AD et installer sur votre serveur"
     $domaineOU = Read-Host "Veuillez entrer le domaine (au format domaine.tld)"
 
-    function Convert-DomainTransform {
-    param (
-        [string]$domaineOU
-    )
-    if ($domaineOU -notmatch "\.") {
-        return "Format invalide, merci de bien rentrée votre domaine entier"
+    $domaineTLDOU = Convert-DomainTransform -Domaine $domaineOU
+    if (-not $domaineTLDOU) {
+        break
     }
-    $domaineSeparation = $domaineOU -split '\.'
-    if ($domaineSeparation.Count -ne 2) {    $domaineTLDOU = Convert-DomainTransform -domaine $domaineOU
-        return "Format invalide, merci de bien rentrée votre domaine entier"
-    }
-    return "DC=$($domaineSeparation[0]),DC=$($domaineSeparation[1])"
-    }
-    $domaineTLDOU = Convert-DomainTransform -domaine $domaineOU
     $nomOU = Read-Host "Entrée le nom de votre OU"
 
-    New-ADOrganizationalUnit -Name $nomOU -Path $domaineTLDOU -ProtectedFromAccidentalDeletion $True 
+    try {
+        New-ADOrganizationalUnit -Name $nomOU -Path $domaineTLDOU -ProtectedFromAccidentalDeletion $True -ErrorAction Stop
+        Write-Host "OU '$nomOU' créée avec succès." -ForegroundColor Green
+    } catch {
+        Write-Host "Erreur lors de la création de l'OU : $($_.Exception.Message)" -ForegroundColor Red
+        break
+    }
     Get-ADOrganizationalUnit -Filter 'Name -like "*"' | Format-Table Name, DistinguishedName -A
     Write-Host "Verifier que vous voyez bien l'OU crée."-ForegroundColor Red
 
@@ -204,26 +240,12 @@ if ($EmailOption -eq "A") {
     $EmailAddress = Read-Host "Entrez l'adresse mail"
 } else {
     Write-Host "Option invalide." -ForegroundColor Yellow
-    return
+    break
 }
 
-# Fonction pour transformer le domaine en DC=... format
-function Convert-DomainTransform {
-    param (
-        [string]$domainUser
-    )
-    if ($domainUser -notmatch "\.") {
-        Write-Host "Format invalide, merci de bien entrer votre domaine entier." -ForegroundColor Red
-        return $null
-    }
-    $domaineSeparation = $domainUser -split '\.'
-    $dcComponents = $domaineSeparation | ForEach-Object { "DC=$_" }
-    return $dcComponents -join ","
-}
-
-$domainUserDC = Convert-DomainTransform -domainUser $domainUser
+$domainUserDC = Convert-DomainTransform -Domaine $domainUser
 if (-not $domainUserDC) {
-    return
+    break
 }
 
 # Génération des noms utilisateur
@@ -249,19 +271,20 @@ $splat = @{
     City               = $cityUser
     State              = $stateUser
     PostalCode         = $postalcodeUser
-    AccountPassword    = "DefaultPassword123@"
+    AccountPassword    = (ConvertTo-SecureString "DefaultPassword123@" -AsPlainText -Force)
+    ChangePasswordAtLogon = $true
     Enabled            = $true
 }
 
 # Affichage des paramètres pour vérification
 Write-Host "Voici les paramètres utilisés pour la création de l'utilisateur :" -ForegroundColor Green
-$splat.GetEnumerator() | ForEach-Object { Write-Host "$($_.Key): $($_.Value)" }
+$splat.GetEnumerator() | Where-Object { $_.Key -ne "AccountPassword" } | ForEach-Object { Write-Host "$($_.Key): $($_.Value)" }
 
 # Création de l'utilisateur AD
 try {
-    New-ADUser @splat
+    New-ADUser @splat -ErrorAction Stop
     Write-Host "Utilisateur créé avec succès !" -ForegroundColor Green
-    Write-Host "Le mots passe du compte $username à été definis par default sur DefaultPassword123@"
+    Write-Host "Le mots passe du compte $username à été definis par default sur DefaultPassword123@ (changement obligatoire à la première connexion)"
 } catch {
     Write-Host "Une erreur s'est produite : $($_.Exception.Message)" -ForegroundColor Red
 }
@@ -282,10 +305,10 @@ try {
     if ([string]::IsNullOrWhiteSpace($groupCategory)) { $groupCategory = "Security" }
     
     # Transformation du domaine
-    $domainGroupDC = Convert-DomainTransform -domainUser $domainGroup
+    $domainGroupDC = Convert-DomainTransform -Domaine $domainGroup
     if (-not $domainGroupDC) {
         Write-Host "Erreur dans le format du domaine." -ForegroundColor Red
-        return
+        break
     }
     
     try {
@@ -300,7 +323,7 @@ try {
             $groupParams.Description = $groupDescription
         }
         
-        New-ADGroup @groupParams
+        New-ADGroup @groupParams -ErrorAction Stop
         Write-Host "Groupe '$groupName' créé avec succès !" -ForegroundColor Green
     } catch {
         Write-Host "Erreur lors de la création du groupe : $($_.Exception.Message)" -ForegroundColor Red
@@ -333,14 +356,12 @@ try {
         $GPOsecDesc = Read-Host "Entrée la description de la GPO de sécurité"
         $GPOsecOU = Read-Host "Entrée l'OU où la GPO doit être créée si a la racine laisser vide"
         $GPOsecDomaine = Read-Host "Entrée le domaine de l'AD (exemple : domaine.local)"
-        $GPOsecOU = if ($GPOsecOU) { "OU=$GPOsecOU,$GPOsecDomaine" } else { $GPOsecDomaine }
-        $GPOsecPath = "LDAP://$GPOsecOU"
-        $GPOsec = New-GPO -Name $GPOsecName -Description $GPOsecDesc -Domain $GPOsecDomaine -Server $GPOsecPath
-        if ($GPOsec) {
-            Write-Host "GPO de sécurité '$GPOsecName' créée avec succès dans l'OU '$GPOsecOU'." -ForegroundColor Green
-        } else {
+        $GPOsec = New-GPOEtLien -Nom $GPOsecName -Description $GPOsecDesc -OU $GPOsecOU -Domaine $GPOsecDomaine
+        if (-not $GPOsec) {
             Write-Host "Échec de la création de la GPO de sécurité." -ForegroundColor Red
+            break
         }
+        Write-Host "GPO de sécurité '$GPOsecName' créée avec succès dans l'OU '$GPOsecOU'." -ForegroundColor Green
         Write-Host "Configuration des paramètres prédefinis de la GPO de sécurité..." -ForegroundColor Yellow
         # Exemple de configuration de paramètres de sécurité
         Set-GPRegistryValue -Name $GPOsecName -Key "HKLM\Software\Policies\Microsoft\Windows\System" -ValueName "EnableLUA" -Type DWord -Value 1
@@ -370,19 +391,17 @@ try {
         $GPOfondDesc = Read-Host "Entrée la description de la GPO fond écran"
         $GPOfondOU = Read-Host "Entrée l'OU où la GPO doit être créée si a la racine laisser vide"
         $GPOfondDomaine = Read-Host "Entrée le domaine de l'AD (exemple : domaine.local)"
-        $GPOfondOU = if ($GPOfondOU) { "OU=$GPOfondOU,$GPOfondDomaine" } else { $GPOfondDomaine }
-        $GPOfondPath = "LDAP://$GPOfondOU"
-        $GPOfond = New-GPO -Name $GPOfondName -Description $GPOfondDesc -Domain $GPOfondDomaine -Server $GPOfondPath
-        if ($GPOfond) {
-            Write-Host "GPO fond écran '$GPOfondName' créée avec succès dans l'OU '$GPOfondOU'." -ForegroundColor Green
-        } else {
+        $GPOfond = New-GPOEtLien -Nom $GPOfondName -Description $GPOfondDesc -OU $GPOfondOU -Domaine $GPOfondDomaine
+        if (-not $GPOfond) {
             Write-Host "Échec de la création de la GPO fond écran." -ForegroundColor Red
+            break
         }
+        Write-Host "GPO fond écran '$GPOfondName' créée avec succès dans l'OU '$GPOfondOU'." -ForegroundColor Green
         Write-Host "Configuration des paramètres de fond d'écran..." -ForegroundColor Yellow
         $GPOfondChemin = Read-Host "Entrée le chemin du fond d'écran (exemple : C:\Images\fond.jpg)"
         if (-not (Test-Path $GPOfondChemin)) {
             Write-Host "Le chemin du fond d'écran n'existe pas. Veuillez vérifier le chemin." -ForegroundColor Red
-            return
+            break
         }
         Set-GPRegistryValue -Name $GPOfondName -Key "HKCU\Control Panel\Desktop" -ValueName "Wallpaper" -Type String -Value $GPOfondChemin
         Set-GPRegistryValue -Name $GPOfondName -Key "HKCU\Control Panel\Desktop" -ValueName "WallpaperStyle" -Type String -Value "10" # 10 for fill all screen
@@ -409,14 +428,12 @@ try {
         $GPOrestrDesc = Read-Host "Entrée la description de la GPO de restriction"
         $GPOrestrOU = Read-Host "Entrée l'OU où la GPO doit être créée si a la racine laisser vide"
         $GPOrestrDomaine = Read-Host "Entrée le domaine de l'AD (exemple : domaine.local)"
-        $GPOrestrOU = if ($GPOrestrOU) { "OU=$GPOrestrOU,$GPOrestrDomaine" } else { $GPOrestrDomaine }
-        $GPOrestrPath = "LDAP://$GPOrestrOU"
-        $GPOrestr = New-GPO -Name $GPOrestrName -Description $GPOrestrDesc -Domain $GPOrestrDomaine -Server $GPOrestrPath
-        if ($GPOrestr) {
-            Write-Host "GPO de restriction '$GPOrestrName' créée avec succès dans l'OU '$GPOrestrOU'." -ForegroundColor Green
-        } else {
+        $GPOrestr = New-GPOEtLien -Nom $GPOrestrName -Description $GPOrestrDesc -OU $GPOrestrOU -Domaine $GPOrestrDomaine
+        if (-not $GPOrestr) {
             Write-Host "Échec de la création de la GPO de restriction." -ForegroundColor Red
+            break
         }
+        Write-Host "GPO de restriction '$GPOrestrName' créée avec succès dans l'OU '$GPOrestrOU'." -ForegroundColor Green
         Write-Host "Configuration des paramètres de restriction..." -ForegroundColor Yellow
         Set-GPRegistryValue -Name $GPOrestrName -Key "HKLM\Software\Policies\Microsoft\Windows\System" -ValueName "DisableCMD" -Type DWord -Value 1
         Set-GPRegistryValue -Name $GPOrestrName -Key "HKLM\Software\Policies\Microsoft\Windows\System" -ValueName "DisableTaskMgr" -Type DWord -Value 1
@@ -439,14 +456,12 @@ try {
         $GPOverrouDesc = Read-Host "Entrée la description de la GPO de verrouillage de l'écran"
         $GPOverrouOU = Read-Host "Entrée l'OU où la GPO doit être créée si a la racine laisser vide"
         $GPOverrouDomaine = Read-Host "Entrée le domaine de l'AD (exemple : domaine.local)"
-        $GPOverrouOU = if ($GPOverrouOU) { "OU=$GPOverrouOU,$GPOverrouDomaine" } else { $GPOverrouDomaine }
-        $GPOverrouPath = "LDAP://$GPOverrouOU"
-        $GPOverrou = New-GPO -Name $GPOverrouName -Description $GPOverrouDesc -Domain $GPOverrouDomaine -Server $GPOverrouPath
-        if ($GPOverrou) {
-            Write-Host "GPO de verrouillage de l'écran '$GPOverrouName' créée avec succès dans l'OU '$GPOverrouOU'." -ForegroundColor Green
-        } else {
+        $GPOverrou = New-GPOEtLien -Nom $GPOverrouName -Description $GPOverrouDesc -OU $GPOverrouOU -Domaine $GPOverrouDomaine
+        if (-not $GPOverrou) {
             Write-Host "Échec de la création de la GPO de verrouillage de l'écran." -ForegroundColor Red
+            break
         }
+        Write-Host "GPO de verrouillage de l'écran '$GPOverrouName' créée avec succès dans l'OU '$GPOverrouOU'." -ForegroundColor Green
         Write-Host "Configuration des paramètres de verrouillage de l'écran..." -ForegroundColor Yellow
         Set-GPRegistryValue -Name $GPOverrouName -Key "HKCU\Control Panel\Desktop" -ValueName "ScreenSaveActive" -Type String -Value "1"
         Set-GPRegistryValue -Name $GPOverrouName -Key "HKCU\Control Panel\Desktop" -ValueName "ScreenSaveTimeOut" -Type String -Value "600" # In seconds (10 Minutes)
@@ -471,14 +486,12 @@ try {
         $GPOmajDesc = Read-Host "Entrée la description de la GPO de gestion des mises à jour Windows"
         $GPOmajOU = Read-Host "Entrée l'OU où la GPO doit être créée"
         $GPOmajDomaine = Read-Host "Entrée le domaine de l'AD (exemple : domaine.local)"
-        $GPOmajOU = if ($GPOmajOU) { "OU=$GPOmajOU,$GPOmajDomaine" } else { $GPOmajDomaine }
-        $GPOmajPath = "LDAP://$GPOmajOU"
-        $GPOmaj = New-GPO -Name $GPOmajName -Description $GPOmajDesc -Domain $GPOmajDomaine -Server $GPOmajPath
-        if ($GPOmaj) {
-            Write-Host "GPO de gestion des mises à jour Windows '$GPOmajName' créée avec succès dans l'OU '$GPOmajOU'." -ForegroundColor Green
-        } else {
+        $GPOmaj = New-GPOEtLien -Nom $GPOmajName -Description $GPOmajDesc -OU $GPOmajOU -Domaine $GPOmajDomaine
+        if (-not $GPOmaj) {
             Write-Host "Échec de la création de la GPO de gestion des mises à jour Windows." -ForegroundColor Red
+            break
         }
+        Write-Host "GPO de gestion des mises à jour Windows '$GPOmajName' créée avec succès dans l'OU '$GPOmajOU'." -ForegroundColor Green
 
     }
     9{
@@ -487,14 +500,12 @@ try {
         $GPOvideDesc = Read-Host "Entrée la description de la GPO vide"
         $GPOvideOU = Read-Host "Entrée l'OU où la GPO doit être créée si a la racine laisser vide"
         $GPOvideDomaine = Read-Host "Entrée le domaine de l'AD (exemple : domaine.local)"
-        $GPOvideOU = if ($GPOvideOU) { "OU=$GPOvideOU,$GPOvideDomaine" } else { $GPOvideDomaine }
-        $GPOvidePath = "LDAP://$GPOvideOU"
-        $GPOvide = New-GPO -Name $GPOvideName -Description $GPOvideDesc -Domain $GPOvideDomaine -Server $GPOvidePath
-        if ($GPOvide) {
-            Write-Host "GPO vide '$GPOvideName' créée avec succès dans l'OU '$GPOvideOU'." -ForegroundColor Green
-        } else {
+        $GPOvide = New-GPOEtLien -Nom $GPOvideName -Description $GPOvideDesc -OU $GPOvideOU -Domaine $GPOvideDomaine
+        if (-not $GPOvide) {
             Write-Host "Échec de la création de la GPO vide." -ForegroundColor Red
+            break
         }
+        Write-Host "GPO vide '$GPOvideName' créée avec succès dans l'OU '$GPOvideOU'." -ForegroundColor Green
         Write-Host "Configuration des paramètres de la GPO $GPOvideName" -ForegroundColor Yellow
         Write-Host "Vous pouvez maintenant configurer cette GPO selon vos besoins." -ForegroundColor Green
         $GPOvideKey = Read-Host "Liens vers la clé de registre lier pour configurer la GPO vide (exemple : HKLM\Software\Policies\Microsoft\Windows\ExampleKey)"
